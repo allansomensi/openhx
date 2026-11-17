@@ -45,6 +45,7 @@ usb-stream-offset-overflow = Stream offset overflow in USB payload.
 usb-stream-incomplete = Preset stream ended early: received { $got } of { $expected } bytes.
 usb-setlist-out-of-range = Setlist { $setlist } is out of range: '{ $device }' holds { $count } setlist(s) (0–{ $max }).
 usb-preset-out-of-range = Preset { $preset } is out of range: '{ $device }' holds presets 0–{ $max } per setlist.
+usb-write-rejected = '{ $device }' did not confirm the change (status { $status }).
 usb-retry-attempt = [{ $device }] Attempt { $current }/{ $total } failed. Retrying in { $wait_ms } ms...
 
 preset-name-empty = Preset name must not be empty.
