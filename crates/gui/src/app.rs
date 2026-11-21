@@ -49,6 +49,8 @@ pub struct BlocksState {
     pub saving: bool,
     /// Why the last edit or save failed, if it did.
     pub edit_error: Option<String>,
+    /// Block whose context menu is open, as `(path, position)`.
+    pub menu: Option<(u8, u8)>,
 }
 
 impl BlocksState {

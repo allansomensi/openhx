@@ -59,8 +59,13 @@ pub enum Message {
     /// The user picked a model in the module list: the selected block gets
     /// it, or an empty selected position gets a new block with it.
     ModelChosen(u16),
-    /// The user asked to remove the selected block.
-    RemoveBlockRequested,
+    /// The user asked to remove the block at `(path, position)`.
+    RemoveBlockRequested(u8, u8),
+    /// The user right-clicked the block at `(path, position)`, opening its
+    /// context menu.
+    BlockMenuOpened(u8, u8),
+    /// The user clicked beside an open context menu.
+    BlockMenuClosed,
     /// The device created or changed a block, or refused to.
     BlockReplaced(Result<Block, String>),
     /// The device removed the block at `(path, position)`, or refused to.

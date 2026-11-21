@@ -171,6 +171,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             blocks.edited = false;
             blocks.loading = false;
             blocks.error = None;
+            blocks.menu = None;
             // Keep the selection only if that position still holds a block.
             if blocks.selected_block().is_none() {
                 blocks.selected = None;
@@ -185,6 +186,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::BlockSelected(path, position) => {
+            app.blocks.menu = None;
             app.blocks.selected = Some((path, position));
             app.blocks.browse_category = None;
             scroll_lists_to_block(app)
@@ -222,7 +224,22 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             Some((address, value)) => write_param(app, address, value),
             None => Task::none(),
         },
+        Message::BlockMenuOpened(path, position) => {
+            // Right-clicking a block selects it too, like in HX Edit.
+            app.blocks.menu = Some((path, position));
+            if app.blocks.selected != Some((path, position)) {
+                app.blocks.selected = Some((path, position));
+                app.blocks.browse_category = None;
+                return scroll_lists_to_block(app);
+            }
+            Task::none()
+        }
+        Message::BlockMenuClosed => {
+            app.blocks.menu = None;
+            Task::none()
+        }
         Message::BlockEnabledToggled(path, position, enabled) => {
+            app.blocks.menu = None;
             let Some(block) = app.blocks.block_mut(path, position) else {
                 return Task::none();
             };
@@ -297,11 +314,9 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             app.blocks.edit_error = Some(fl!("edit-failed", error = err));
             load_blocks(app, None)
         }
-        Message::RemoveBlockRequested => {
-            let Some((path, position)) = app.blocks.selected else {
-                return Task::none();
-            };
-            if app.blocks.selected_block().is_none() {
+        Message::RemoveBlockRequested(path, position) => {
+            app.blocks.menu = None;
+            if app.blocks.chain.block_at(path, position).is_none() {
                 return Task::none();
             }
             info!("Removing block {path}.{position}");
