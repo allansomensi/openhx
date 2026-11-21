@@ -6,8 +6,8 @@
 
 use crate::{app::App, message::Message};
 use iced::widget::{
-    Space, button, column, container, progress_bar, row, scrollable, slider, space, stack, text,
-    toggler,
+    Space, button, column, container, mouse_area, pin, progress_bar, row, scrollable, slider,
+    space, stack, text, toggler,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 use openhx_core::{
@@ -25,6 +25,12 @@ const CONNECTOR_WIDTH: f32 = 14.0;
 const ROW_GAP: f32 = 16.0;
 /// Thickness of the signal lines.
 const LINE_WIDTH: f32 = 2.0;
+/// Padding around the chain, inside its panel.
+const CHAIN_PADDING: f32 = 12.0;
+/// Width of the ○ marking a path's input or output.
+const TERMINAL_WIDTH: f32 = 12.0;
+/// Width of a block's context menu.
+const MENU_WIDTH: f32 = 170.0;
 
 /// Color of the signal line between blocks.
 const LINE_COLOR: Color = Color::from_rgb(0.839, 0.573, 0.235);
@@ -94,14 +100,125 @@ pub fn panel(app: &App) -> Element<'_, Message> {
         content = content.push(error_text(fl!("blocks-load-failed", error = err.clone())));
     }
 
-    if !blocks.loading && blocks.error.is_none() && blocks.chain.blocks.is_empty() {
+    // An empty preset still shows its positions, to add blocks there.
+    let loaded = !blocks.loading && blocks.error.is_none() && blocks.active.is_some();
+    if loaded && blocks.chain.blocks.is_empty() {
         content = content.push(muted(fl!("blocks-empty")));
-    } else if !blocks.chain.blocks.is_empty() {
-        content = content.push(chain(app));
-        content = content.push(details(app));
+    }
+    if loaded || !blocks.chain.blocks.is_empty() {
+        content = content.push(chain_and_details(app));
     }
 
     content.into()
+}
+
+/// The chain with the selected block's details below it and, above both,
+/// the context menu of a right-clicked block.
+///
+/// A click beside the open menu closes it; clicks on buttons (the blocks,
+/// the menu's entries) are theirs alone.
+fn chain_and_details(app: &App) -> Element<'_, Message> {
+    let base = column![chain(app), details(app)].spacing(14);
+    let menu = app
+        .blocks
+        .menu
+        .and_then(|(path, position)| app.blocks.chain.block_at(path, position))
+        .map(|block| {
+            let (x, y) = block_origin(block.path, block.position);
+            pin(block_menu(block))
+                .x(x + BLOCK_WIDTH / 2.0)
+                .y(y + BLOCK_HEIGHT - 6.0)
+        });
+
+    match menu {
+        Some(menu) => mouse_area(stack![base, menu])
+            .on_press(Message::BlockMenuClosed)
+            .on_right_press(Message::BlockMenuClosed)
+            .into(),
+        None => base.into(),
+    }
+}
+
+/// Top-left corner of the box at `position` of `path`, relative to the
+/// chain's panel; follows the layout of [`chain`].
+fn block_origin(path: u8, position: u8) -> (f32, f32) {
+    let x = CHAIN_PADDING
+        + TERMINAL_WIDTH
+        + f32::from(position + 1) * CONNECTOR_WIDTH
+        + f32::from(position) * BLOCK_WIDTH;
+    let y = CHAIN_PADDING + f32::from(path) * (BLOCK_HEIGHT + ROW_GAP);
+    (x, y)
+}
+
+/// The context menu of a block: switch it on or off, or remove it.
+fn block_menu(block: &Block) -> Element<'_, Message> {
+    let (path, position) = (block.path, block.position);
+    let entry = |label: String, on_press: Option<Message>| {
+        button(text(label).size(13))
+            .width(Length::Fill)
+            .padding([4, 10])
+            .on_press_maybe(on_press)
+            .style(|theme: &Theme, status| {
+                let palette = theme.palette();
+                button::Style {
+                    background: matches!(status, button::Status::Hovered).then(|| {
+                        Color {
+                            a: 0.45,
+                            ..LINE_COLOR
+                        }
+                        .into()
+                    }),
+                    text_color: if matches!(status, button::Status::Disabled) {
+                        MUTED_TEXT
+                    } else {
+                        palette.text
+                    },
+                    border: Border {
+                        radius: 4.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            })
+    };
+
+    let toggle = if block.enabled {
+        fl!("block-menu-off")
+    } else {
+        fl!("block-menu-on")
+    };
+    // Splitting a path needs a protocol not derived yet.
+    let entries = column![
+        entry(
+            toggle,
+            Some(Message::BlockEnabledToggled(path, position, !block.enabled)),
+        ),
+        entry(
+            fl!("block-remove"),
+            Some(Message::RemoveBlockRequested(path, position)),
+        ),
+        entry(fl!("block-menu-split"), None),
+    ]
+    .spacing(2);
+
+    container(entries)
+        .width(MENU_WIDTH)
+        .padding(4)
+        .style(|theme: &Theme| container::Style {
+            background: Some(theme.extended_palette().background.weak.color.into()),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.2),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+                offset: iced::Vector::new(0.0, 3.0),
+                blur_radius: 10.0,
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// The signal chain: path 1 from input to output and, when it holds blocks,
@@ -121,7 +238,7 @@ fn chain(app: &App) -> Element<'_, Message> {
     strip = strip.push(gap(POSITIONS_PER_PATH, split)).push(terminal());
 
     container(strip)
-        .padding(12)
+        .padding(CHAIN_PADDING)
         .width(Length::Fill)
         .style(panel_style)
         .into()
@@ -213,15 +330,16 @@ fn line<'a>(x: f32, y: f32, width: f32, height: f32) -> Element<'a, Message> {
 
 /// The ○ marking a path's input or output, centered on path 1's row.
 fn terminal<'a>() -> Element<'a, Message> {
-    let ring =
-        container(Space::new().width(12).height(12)).style(|_theme: &Theme| container::Style {
+    let ring = container(Space::new().width(TERMINAL_WIDTH).height(TERMINAL_WIDTH)).style(
+        |_theme: &Theme| container::Style {
             border: Border {
                 color: LINE_COLOR,
                 width: 2.0,
                 radius: 6.0.into(),
             },
             ..Default::default()
-        });
+        },
+    );
     container(ring)
         .height(BLOCK_HEIGHT)
         .center_y(BLOCK_HEIGHT)
@@ -277,7 +395,13 @@ fn block_box(
     // Empty positions are selectable too, to add a block there.
     tile = tile.on_press(Message::BlockSelected(path, position));
 
-    tile.into()
+    // A block has a context menu; an empty position has nothing to offer.
+    match block {
+        Some(_) => mouse_area(tile)
+            .on_right_press(Message::BlockMenuOpened(path, position))
+            .into(),
+        None => tile.into(),
+    }
 }
 
 /// Widget IDs of the device type and module name lists, for scrolling them
@@ -422,7 +546,7 @@ fn settings_panel(block: &Block) -> iced::widget::Container<'_, Message> {
             enabled,
             button(text(fl!("block-remove")).size(13))
                 .padding([3, 10])
-                .on_press(Message::RemoveBlockRequested),
+                .on_press(Message::RemoveBlockRequested(path, position)),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
