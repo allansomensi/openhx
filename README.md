@@ -31,14 +31,20 @@ OpenHX was built to close that gap.
 - ✅ List setlists (with the names stored on the device)
 - ✅ List presets (per setlist on Helix-family devices)
 - ✅ Select preset (by setlist and slot)
-- 🚧 Rename preset
+- ✅ Rename preset
+- ✅ Show the active preset's blocks: both signal paths with split and join, every block's model and parameter values ¹
+- ✅ Change block parameters ¹
+- ✅ Switch individual blocks on and off ¹
+- ✅ Replace a block's model, add blocks at empty positions, remove blocks ¹
+- ✅ Save the active preset with its changes ¹
+- ✅ GUI with preset browser and block editor (block context menu, model browser by device type)
+- 🚧 Reorder blocks and split paths
 - 🚧 Import and export presets (`.hlx` files)
-- 🚧 Reorder blocks
-- 🚧 Toggle individual effect blocks
 - 🚧 Manage Impulse Responses (IRs)
 - 🚧 Configure Global EQ
-- 🚧 Full GUI with preset browser and editor
 - 🚧 Support for multiple HX devices
+
+¹ HX Stomp only for now: reading and editing blocks uses a second USB channel that has only been verified on the HX Stomp. openhx refuses these operations on other devices until they are verified.
 
 ---
 
@@ -46,10 +52,10 @@ OpenHX was built to close that gap.
 
 | Device | Status |
 |---|---|
-| HX Stomp | ✅ Validated |
-| HX Stomp XL | ✅ Validated |
+| HX Stomp | ✅ Validated (including block reading and editing) |
+| HX Stomp XL | ✅ Validated (presets only) |
 | HX Effects | 🚧 Planned |
-| Helix Floor | ✅ Validated (all 8 setlists) |
+| Helix Floor | ✅ Validated (all 8 setlists; presets only) |
 | Helix LT | 🚧 Planned |
 
 ---
@@ -105,12 +111,45 @@ openhx-cli preset list --setlist 2
 
 # Select a preset by setlist and slot (slot 0–127 within the setlist)
 openhx-cli preset select --setlist <SETLIST> --preset <PRESET>
+
+# Rename a preset (up to 16 printable ASCII characters)
+openhx-cli preset rename --setlist <SETLIST> --preset <PRESET> --name "<NAME>"
+
+# Show which preset is active on the device
+openhx-cli preset active
+
+# Show the blocks of the active preset, with their parameter values
+openhx-cli preset blocks
+
+# Change a parameter of the block at path 1, position 3 (values as `preset blocks` shows them)
+openhx-cli preset set-param --path 1 --position 3 --param Drive --value 4.5
+openhx-cli preset set-param --path 1 --position 3 --cab --param Distance --value 2
+
+# Switch a block on or off
+openhx-cli preset block-state --path 1 --position 3 --state off
+
+# Replace a block's model, add a block at an empty position, remove a block
+openhx-cli preset set-model --path 1 --position 2 --model "Minotaur (mono)"
+openhx-cli preset add-block --path 1 --position 6 --model "Adriatic Delay (mono)"
+openhx-cli preset remove-block --path 1 --position 6
+
+# Save the active preset with its changes
+openhx-cli preset save
 ```
 
 ### GUI
 
 ```bash
 openhx
+```
+
+### Mock Mode (no device)
+
+Built with the `mock` feature, openhx talks to a simulated HX Stomp instead of USB. It holds demo presets (a full chain, two paths with a split, a few blocks with gaps, and empty presets named "Empty …") and keeps every edit, rename and save in memory while the process runs:
+
+```bash
+cargo run --features mock --bin openhx                            # GUI
+cargo run --features mock --bin openhx-cli -- preset blocks       # CLI
 ```
 
 ---
