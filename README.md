@@ -31,14 +31,20 @@ OpenHX was built to close that gap.
 - ✅ List setlists (with the names stored on the device)
 - ✅ List presets (per setlist on Helix-family devices)
 - ✅ Select preset (by setlist and slot)
-- 🚧 Rename preset
+- ✅ Rename preset
+- ✅ Show the active preset's blocks: both signal paths with split and join, every block's model and parameter values ¹
+- ✅ Change block parameters ¹
+- ✅ Switch individual blocks on and off ¹
+- ✅ Replace a block's model, add blocks at empty positions, remove blocks ¹
+- ✅ Save the active preset with its changes ¹
+- ✅ GUI with preset browser and block editor (block context menu, model browser by device type)
+- 🚧 Reorder blocks and split paths
 - 🚧 Import and export presets (`.hlx` files)
-- 🚧 Reorder blocks
-- 🚧 Toggle individual effect blocks
 - 🚧 Manage Impulse Responses (IRs)
 - 🚧 Configure Global EQ
-- 🚧 Full GUI with preset browser and editor
 - 🚧 Support for multiple HX devices
+
+¹ HX Stomp only for now: reading and editing blocks uses a second USB channel that has only been verified on the HX Stomp. openhx refuses these operations on other devices until they are verified.
 
 ---
 
@@ -46,10 +52,10 @@ OpenHX was built to close that gap.
 
 | Device | Status |
 |---|---|
-| HX Stomp | ✅ Validated |
-| HX Stomp XL | ✅ Validated |
+| HX Stomp | ✅ Validated (including block reading and editing) |
+| HX Stomp XL | ✅ Validated (presets only) |
 | HX Effects | 🚧 Planned |
-| Helix Floor | ✅ Validated (all 8 setlists) |
+| Helix Floor | ✅ Validated (all 8 setlists; presets only) |
 | Helix LT | 🚧 Planned |
 
 ---
@@ -135,6 +141,15 @@ openhx-cli preset save
 
 ```bash
 openhx
+```
+
+### Mock Mode (no device)
+
+Built with the `mock` feature, openhx talks to a simulated HX Stomp instead of USB. It holds demo presets (a full chain, two paths with a split, a few blocks with gaps, and empty presets named "Empty …") and keeps every edit, rename and save in memory while the process runs:
+
+```bash
+cargo run --features mock --bin openhx                            # GUI
+cargo run --features mock --bin openhx-cli -- preset blocks       # CLI
 ```
 
 ---
