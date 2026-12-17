@@ -8,10 +8,16 @@ use crate::{
 use iced::Task;
 use iced::widget::operation::{RelativeOffset, snap_to};
 use openhx_core::{
-    ActivePreset, BlockCategory, DeviceClient, HxError, PRESET_NAME_MAX_LEN, blocks::models_in,
-    reset_shared_device, validate_preset_name, with_device,
+    ActivePreset, BlockCategory, DeviceClient, HxError, PRESET_NAME_MAX_LEN, ParamAddress,
+    ParamValue, blocks::models_in, reset_shared_device, validate_preset_name, with_device,
 };
+use openhx_i18n::fl;
+use std::time::Duration;
 use tracing::{debug, error, info};
+
+/// How long a slider value must stay unchanged before it is sent without a
+/// release.
+const PARAM_SETTLE_DELAY: Duration = Duration::from_millis(400);
 
 pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
     debug!("Received message: {message:?}");
@@ -147,6 +153,17 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             info!("Renamed setlist {setlist}, slot {preset:03} to {name:?}");
             app.rename_pending = false;
 
+            // Saving stores the active preset under `active.name`; keep it in
+            // step so a save doesn't bring the old name back.
+            if let Some(active) = app
+                .blocks
+                .active
+                .as_mut()
+                .filter(|a| (a.setlist, a.preset) == (setlist, preset))
+            {
+                active.name.clone_from(&name);
+            }
+
             // The user may have switched setlists while the rename ran.
             if setlist != app.setlist {
                 return Task::none();
@@ -166,7 +183,11 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::BlocksRequested => load_blocks(app, None),
-        Message::ActivePresetLoaded { active, chain } => {
+        Message::ActivePresetLoaded {
+            active,
+            chain,
+            switched,
+        } => {
             info!(
                 "Active preset: setlist {}, slot {:03}, {} block(s), split {:?}",
                 active.setlist,
@@ -174,11 +195,23 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
                 chain.blocks.len(),
                 chain.split
             );
-            let scroll = show_active_preset(app, active);
+            let scroll = show_active_preset(app, &active);
             let blocks = &mut app.blocks;
+            // Re-reading the same preset (Refresh, or after a failed edit)
+            // keeps the device's unsaved edits; switching presets drops them.
+            let same_preset = blocks
+                .active
+                .as_ref()
+                .is_some_and(|a| (a.setlist, a.preset) == (active.setlist, active.preset));
+            if switched || !same_preset {
+                blocks.edited = false;
+            }
             blocks.chain = chain;
+            blocks.active = Some(active);
+            blocks.pending = None;
             blocks.loading = false;
             blocks.error = None;
+            blocks.menu = None;
             // Keep the selection only if that position still holds a block.
             if blocks.selected_block().is_none() {
                 blocks.selected = None;
@@ -193,6 +226,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::BlockSelected(path, position) => {
+            app.blocks.menu = None;
             app.blocks.selected = Some((path, position));
             app.blocks.browse_category = None;
             scroll_lists_to_block(app)
@@ -200,6 +234,209 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
         Message::DeviceTypeChosen(category) => {
             app.blocks.browse_category = Some(category);
             scroll_lists_to_block(app)
+        }
+        Message::ParamChanged {
+            address,
+            value,
+            commit,
+        } => {
+            let Some(block) = app.blocks.block_mut(address.path, address.position) else {
+                return Task::none();
+            };
+            let params = if address.cab {
+                &mut block.cab_params
+            } else {
+                &mut block.params
+            };
+            let Some(slot) = params.get_mut(usize::from(address.index)) else {
+                return Task::none();
+            };
+            *slot = value.clone();
+
+            if commit {
+                return write_param(app, address, value);
+            }
+
+            // A slider sends its value when released. Arrow keys, Ctrl+wheel
+            // and Ctrl+click change it without a release, so a value that
+            // stops changing is sent after a short pause too.
+            let flush = match app.blocks.pending.take() {
+                Some((previous, value)) if previous != address => write_param(app, previous, value),
+                _ => Task::none(),
+            };
+            app.blocks.edited = true;
+            app.blocks.pending = Some((address, value));
+            app.blocks.pending_id = app.blocks.pending_id.wrapping_add(1);
+            let id = app.blocks.pending_id;
+            let settle = Task::perform(
+                async { tokio::time::sleep(PARAM_SETTLE_DELAY).await },
+                move |()| Message::ParamSettled(id),
+            );
+            Task::batch([flush, settle])
+        }
+        Message::ParamReleased => match app.blocks.pending.take() {
+            Some((address, value)) => write_param(app, address, value),
+            None => Task::none(),
+        },
+        Message::ParamSettled(id) => {
+            if id != app.blocks.pending_id {
+                return Task::none();
+            }
+            match app.blocks.pending.take() {
+                Some((address, value)) => write_param(app, address, value),
+                None => Task::none(),
+            }
+        }
+        Message::BlockMenuOpened(path, position) => {
+            // Right-clicking a block selects it too, like in HX Edit.
+            app.blocks.menu = Some((path, position));
+            if app.blocks.selected != Some((path, position)) {
+                app.blocks.selected = Some((path, position));
+                app.blocks.browse_category = None;
+                return scroll_lists_to_block(app);
+            }
+            Task::none()
+        }
+        Message::BlockMenuClosed => {
+            app.blocks.menu = None;
+            Task::none()
+        }
+        Message::BlockEnabledToggled(path, position, enabled) => {
+            app.blocks.menu = None;
+            let Some(block) = app.blocks.block_mut(path, position) else {
+                return Task::none();
+            };
+            block.enabled = enabled;
+            app.blocks.edited = true;
+            app.blocks.edit_error = None;
+            info!(
+                "Switching block {path}.{position} {}",
+                if enabled { "on" } else { "off" }
+            );
+            device_task(
+                move |client| client.set_block_enabled(path, position, enabled),
+                |result| Message::EditWritten(result.map_err(|e| e.to_string())),
+            )
+        }
+        Message::EditWritten(Ok(())) => Task::none(),
+        Message::EditWritten(Err(err)) => {
+            error!("Failed to change the preset: {err}");
+            app.blocks.edit_error = Some(fl!("edit-failed", error = err));
+            // The shown chain no longer matches the device; read it again.
+            load_blocks(app, None)
+        }
+        Message::ModelChosen(model) => {
+            let Some((path, position)) = app.blocks.selected else {
+                return Task::none();
+            };
+            let block = app.blocks.selected_block();
+            let adding = block.is_none();
+            let Some(kind) = app.blocks.chosen_kind(block, model) else {
+                app.blocks.edit_error = Some(fl!("block-amp-cab-needs-cab"));
+                return Task::none();
+            };
+            if block.is_some_and(|b| b.kind == kind) {
+                return Task::none();
+            }
+
+            info!(
+                "{} {kind:?} at {path}.{position}",
+                if adding { "Adding" } else { "Setting" }
+            );
+            app.blocks.edited = true;
+            app.blocks.edit_error = None;
+            device_task(
+                move |client| {
+                    if adding {
+                        client.add_block(path, position, &kind)
+                    } else {
+                        client.set_block_model(path, position, &kind)
+                    }
+                },
+                |result| Message::BlockReplaced(result.map_err(|e| e.to_string())),
+            )
+        }
+        Message::BlockReplaced(Ok(block)) => {
+            let blocks = &mut app.blocks;
+            let (path, position) = (block.path, block.position);
+            match blocks.block_mut(path, position) {
+                Some(existing) => *existing = block,
+                None => {
+                    blocks.chain.blocks.push(block);
+                    blocks
+                        .chain
+                        .blocks
+                        .sort_unstable_by_key(|b| (b.path, b.position));
+                }
+            }
+            blocks.browse_category = None;
+            scroll_lists_to_block(app)
+        }
+        Message::BlockReplaced(Err(err)) | Message::BlockRemoved(_, _, Err(err)) => {
+            error!("Failed to change the preset's blocks: {err}");
+            app.blocks.edit_error = Some(fl!("edit-failed", error = err));
+            load_blocks(app, None)
+        }
+        Message::RemoveBlockRequested(path, position) => {
+            app.blocks.menu = None;
+            if app.blocks.chain.block_at(path, position).is_none() {
+                return Task::none();
+            }
+            info!("Removing block {path}.{position}");
+            app.blocks.edited = true;
+            app.blocks.edit_error = None;
+            device_task(
+                move |client| client.remove_block(path, position),
+                move |result| {
+                    Message::BlockRemoved(path, position, result.map_err(|e| e.to_string()))
+                },
+            )
+        }
+        Message::BlockRemoved(path, position, Ok(())) => {
+            app.blocks
+                .chain
+                .blocks
+                .retain(|b| (b.path, b.position) != (path, position));
+            Task::none()
+        }
+        Message::SaveRequested => {
+            let Some(active) = app.blocks.active.clone() else {
+                return Task::none();
+            };
+            if app.blocks.saving {
+                return Task::none();
+            }
+            info!(
+                "Saving setlist {}, slot {:03} as {:?}",
+                active.setlist, active.preset, active.name
+            );
+            app.blocks.saving = true;
+            // A slider value still waiting to be sent belongs in the saved
+            // preset; send it first, in the same device call.
+            let pending = app.blocks.pending.take();
+            device_task(
+                move |client| {
+                    if let Some((address, value)) = &pending {
+                        client.set_block_param(*address, value)?;
+                    }
+                    client.save_preset(active.setlist, active.preset, &active.name)
+                },
+                |result| Message::PresetSaved(result.map_err(|e| e.to_string())),
+            )
+        }
+        Message::PresetSaved(result) => {
+            app.blocks.saving = false;
+            match result {
+                Ok(()) => {
+                    app.blocks.edited = false;
+                    app.blocks.edit_error = None;
+                }
+                Err(err) => {
+                    error!("Failed to save the preset: {err}");
+                    app.blocks.edit_error = Some(fl!("save-failed", error = err));
+                }
+            }
+            Task::none()
         }
     }
 }
@@ -210,7 +447,7 @@ fn scroll_lists_to_block(app: &App) -> Task<Message> {
     let Some(block) = app.blocks.selected_block() else {
         return Task::none();
     };
-    let Some(category) = app.blocks.browsed_category(block) else {
+    let Some(category) = app.blocks.browsed_category(Some(block)) else {
         return Task::none();
     };
 
@@ -248,7 +485,7 @@ fn relative(index: usize, len: usize) -> RelativeOffset {
 ///
 /// Only presets of the shown setlist can be marked, and a rename in progress
 /// keeps its selection.
-fn show_active_preset(app: &mut App, active: ActivePreset) -> Task<Message> {
+fn show_active_preset(app: &mut App, active: &ActivePreset) -> Task<Message> {
     if active.setlist != app.setlist
         || app.rename_pending
         || app.selected_preset == Some(active.preset)
@@ -278,14 +515,32 @@ fn select_preset(setlist: u8, preset: u8) {
     });
 }
 
+/// Sends a parameter's new value to the device.
+fn write_param(app: &mut App, address: ParamAddress, value: ParamValue) -> Task<Message> {
+    app.blocks.edited = true;
+    app.blocks.edit_error = None;
+    debug!("Setting {address:?} to {value:?}");
+    device_task(
+        move |client| client.set_block_param(address, &value),
+        |result| Message::EditWritten(result.map_err(|e| e.to_string())),
+    )
+}
+
 /// Reads which preset is active and its blocks, first switching to `select`
 /// (a `(setlist, slot)` pair) when given.
 fn load_blocks(app: &mut App, select: Option<(u8, u8)>) -> Task<Message> {
     app.blocks.loading = true;
     app.blocks.error = None;
 
+    // A slider value still waiting belongs to the shown preset: send it
+    // before reading that preset again, drop it when switching presets.
+    let pending = app.blocks.pending.take().filter(|_| select.is_none());
+
     device_task(
         move |client| {
+            if let Some((address, value)) = &pending {
+                client.set_block_param(*address, value)?;
+            }
             if let Some((setlist, preset)) = select {
                 client.select_preset(setlist, preset)?;
             }
@@ -293,8 +548,12 @@ fn load_blocks(app: &mut App, select: Option<(u8, u8)>) -> Task<Message> {
             let chain = client.read_active_preset_blocks()?;
             Ok((active, chain))
         },
-        |result| match result {
-            Ok((active, chain)) => Message::ActivePresetLoaded { active, chain },
+        move |result| match result {
+            Ok((active, chain)) => Message::ActivePresetLoaded {
+                active,
+                chain,
+                switched: select.is_some(),
+            },
             Err(e) => Message::BlocksLoadFailed(e.to_string()),
         },
     )
@@ -314,4 +573,130 @@ fn device_task<T: Send + 'static>(
         },
         to_message,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openhx_core::{ParamAddress, ParamValue, PresetChain};
+
+    const ADDRESS: ParamAddress = ParamAddress {
+        path: 0,
+        position: 0,
+        cab: false,
+        index: 0,
+    };
+
+    /// Delivers a read of preset `preset` of setlist 0, as `load_blocks` does.
+    fn load(app: &mut App, preset: u8, switched: bool) {
+        let _ = handle_message(
+            app,
+            Message::ActivePresetLoaded {
+                active: ActivePreset {
+                    setlist: 0,
+                    preset,
+                    name: "Clean".into(),
+                },
+                chain: PresetChain::default(),
+                switched,
+            },
+        );
+    }
+
+    #[test]
+    fn rereading_the_same_preset_keeps_unsaved_edits() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+        app.blocks.edited = true;
+
+        load(&mut app, 3, false);
+
+        assert!(app.blocks.edited);
+    }
+
+    #[test]
+    fn switching_presets_clears_unsaved_edits() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+        app.blocks.edited = true;
+
+        load(&mut app, 3, true);
+
+        assert!(!app.blocks.edited);
+    }
+
+    #[test]
+    fn another_active_preset_clears_unsaved_edits() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+        app.blocks.edited = true;
+
+        // Changed on the device itself, then refreshed.
+        load(&mut app, 4, false);
+
+        assert!(!app.blocks.edited);
+    }
+
+    #[test]
+    fn renaming_the_active_preset_renames_what_save_stores() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+
+        let _ = handle_message(
+            &mut app,
+            Message::PresetRenamed {
+                setlist: 0,
+                preset: 3,
+                name: "Lead".into(),
+            },
+        );
+
+        assert_eq!(app.blocks.active.as_ref().unwrap().name, "Lead");
+    }
+
+    #[test]
+    fn renaming_another_preset_keeps_the_active_name() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+
+        let _ = handle_message(
+            &mut app,
+            Message::PresetRenamed {
+                setlist: 0,
+                preset: 7,
+                name: "Lead".into(),
+            },
+        );
+
+        assert_eq!(app.blocks.active.as_ref().unwrap().name, "Clean");
+    }
+
+    #[test]
+    fn a_settled_slider_value_is_sent_once_it_stops_changing() {
+        let mut app = App::default();
+        app.blocks.pending = Some((ADDRESS, ParamValue::Float(0.5)));
+        app.blocks.pending_id = 2;
+
+        // A timer started for an earlier change leaves the value waiting.
+        let _ = handle_message(&mut app, Message::ParamSettled(1));
+        assert!(app.blocks.pending.is_some());
+
+        let _ = handle_message(&mut app, Message::ParamSettled(2));
+        assert!(app.blocks.pending.is_none());
+        assert!(app.blocks.edited);
+    }
+
+    #[test]
+    fn switching_presets_drops_a_waiting_slider_value() {
+        let mut app = App::default();
+        app.blocks.pending = Some((ADDRESS, ParamValue::Float(0.5)));
+        app.blocks.pending_id = 1;
+
+        let _ = load_blocks(&mut app, Some((0, 4)));
+
+        // Its timer must not write into the newly selected preset.
+        assert!(app.blocks.pending.is_none());
+        let _ = handle_message(&mut app, Message::ParamSettled(1));
+        assert!(app.blocks.pending.is_none());
+    }
 }

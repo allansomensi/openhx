@@ -1,6 +1,9 @@
 use crate::{message::Message, state::AppState, update, view, worker};
 use iced::{Subscription, Task};
-use openhx_core::{Block, BlockCategory, Preset, PresetChain, Setlist};
+use openhx_core::{
+    ActivePreset, Block, BlockCategory, BlockKind, ParamAddress, ParamValue, Preset, PresetChain,
+    Setlist,
+};
 
 pub struct App {
     pub state: AppState,
@@ -39,6 +42,22 @@ pub struct BlocksState {
     /// Device type picked in the type list; `None` follows the selected
     /// block's own type.
     pub browse_category: Option<BlockCategory>,
+    /// The preset the chain belongs to; saving stores it here.
+    pub active: Option<ActivePreset>,
+    /// A slider value not sent to the device yet, waiting for its release
+    /// or for the value to settle.
+    pub pending: Option<(ParamAddress, ParamValue)>,
+    /// Counts slider changes, so a settle timer only sends the value it was
+    /// started for.
+    pub pending_id: u64,
+    /// `true` once the chain was changed since it was read or saved.
+    pub edited: bool,
+    /// `true` while the active preset is being saved.
+    pub saving: bool,
+    /// Why the last edit or save failed, if it did.
+    pub edit_error: Option<String>,
+    /// Block whose context menu is open, as `(path, position)`.
+    pub menu: Option<(u8, u8)>,
 }
 
 impl BlocksState {
@@ -48,10 +67,45 @@ impl BlocksState {
         self.chain.block_at(path, position)
     }
 
+    /// The block at `position` of `path`, to change it.
+    pub fn block_mut(&mut self, path: u8, position: u8) -> Option<&mut Block> {
+        self.chain
+            .blocks
+            .iter_mut()
+            .find(|b| b.path == path && b.position == position)
+    }
+
     /// The device type whose models the module list shows: the one picked
     /// in the type list, else `block`'s own.
-    pub fn browsed_category(&self, block: &Block) -> Option<BlockCategory> {
-        self.browse_category.or_else(|| block.category())
+    pub fn browsed_category(&self, block: Option<&Block>) -> Option<BlockCategory> {
+        self.browse_category
+            .or_else(|| block.and_then(Block::category))
+    }
+
+    /// The block a click on `model` in the module list asks for, given the
+    /// selected `block` (`None` for an empty position).
+    ///
+    /// Browsing amp+cab replaces the amp of an amp+cab block and browsing
+    /// cabs its cab; any other pick replaces the whole block. `None` when an
+    /// amp+cab block would need a cab that isn't known.
+    pub fn chosen_kind(&self, block: Option<&Block>, model: u16) -> Option<BlockKind> {
+        let current = block.map(|b| &b.kind);
+        match (self.browsed_category(block), current) {
+            (Some(BlockCategory::AmpCab), Some(BlockKind::AmpCab { cab, .. })) => {
+                Some(BlockKind::AmpCab {
+                    amp: model,
+                    cab: *cab,
+                })
+            }
+            (Some(BlockCategory::AmpCab), _) => None,
+            (Some(BlockCategory::Cab), Some(BlockKind::AmpCab { amp, .. })) => {
+                Some(BlockKind::AmpCab {
+                    amp: *amp,
+                    cab: model,
+                })
+            }
+            _ => Some(BlockKind::Model(model)),
+        }
     }
 }
 
