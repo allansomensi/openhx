@@ -50,7 +50,7 @@ pub enum Message {
     /// The user picked a device type to browse its models.
     DeviceTypeChosen(BlockCategory),
     /// The user moved a parameter's control. A slider sends its value once
-    /// it is released; a switch (`commit`) at once.
+    /// it is released or stops changing; a switch (`commit`) at once.
     ParamChanged {
         address: ParamAddress,
         value: ParamValue,
@@ -58,6 +58,10 @@ pub enum Message {
     },
     /// The user released a parameter's slider.
     ParamReleased,
+    /// A slider value has not changed for a moment; carries the
+    /// [`BlocksState::pending_id`](crate::app::BlocksState::pending_id) it
+    /// was started for.
+    ParamSettled(u64),
     /// The user switched the block at `(path, position)` on or off.
     BlockEnabledToggled(u8, u8, bool),
     /// The device applied an edit, or refused it.

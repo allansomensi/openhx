@@ -12,7 +12,12 @@ use openhx_core::{
     ParamValue, blocks::models_in, reset_shared_device, validate_preset_name, with_device,
 };
 use openhx_i18n::fl;
+use std::time::Duration;
 use tracing::{debug, error, info};
+
+/// How long a slider value must stay unchanged before it is sent without a
+/// release.
+const PARAM_SETTLE_DELAY: Duration = Duration::from_millis(400);
 
 pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
     debug!("Received message: {message:?}");
@@ -249,16 +254,39 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             *slot = value.clone();
 
             if commit {
-                write_param(app, address, value)
-            } else {
-                app.blocks.pending = Some((address, value));
-                Task::none()
+                return write_param(app, address, value);
             }
+
+            // A slider sends its value when released. Arrow keys, Ctrl+wheel
+            // and Ctrl+click change it without a release, so a value that
+            // stops changing is sent after a short pause too.
+            let flush = match app.blocks.pending.take() {
+                Some((previous, value)) if previous != address => write_param(app, previous, value),
+                _ => Task::none(),
+            };
+            app.blocks.edited = true;
+            app.blocks.pending = Some((address, value));
+            app.blocks.pending_id = app.blocks.pending_id.wrapping_add(1);
+            let id = app.blocks.pending_id;
+            let settle = Task::perform(
+                async { tokio::time::sleep(PARAM_SETTLE_DELAY).await },
+                move |()| Message::ParamSettled(id),
+            );
+            Task::batch([flush, settle])
         }
         Message::ParamReleased => match app.blocks.pending.take() {
             Some((address, value)) => write_param(app, address, value),
             None => Task::none(),
         },
+        Message::ParamSettled(id) => {
+            if id != app.blocks.pending_id {
+                return Task::none();
+            }
+            match app.blocks.pending.take() {
+                Some((address, value)) => write_param(app, address, value),
+                None => Task::none(),
+            }
+        }
         Message::BlockMenuOpened(path, position) => {
             // Right-clicking a block selects it too, like in HX Edit.
             app.blocks.menu = Some((path, position));
@@ -383,8 +411,16 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
                 active.setlist, active.preset, active.name
             );
             app.blocks.saving = true;
+            // A slider value still waiting to be sent belongs in the saved
+            // preset; send it first, in the same device call.
+            let pending = app.blocks.pending.take();
             device_task(
-                move |client| client.save_preset(active.setlist, active.preset, &active.name),
+                move |client| {
+                    if let Some((address, value)) = &pending {
+                        client.set_block_param(*address, value)?;
+                    }
+                    client.save_preset(active.setlist, active.preset, &active.name)
+                },
                 |result| Message::PresetSaved(result.map_err(|e| e.to_string())),
             )
         }
@@ -496,8 +532,15 @@ fn load_blocks(app: &mut App, select: Option<(u8, u8)>) -> Task<Message> {
     app.blocks.loading = true;
     app.blocks.error = None;
 
+    // A slider value still waiting belongs to the shown preset: send it
+    // before reading that preset again, drop it when switching presets.
+    let pending = app.blocks.pending.take().filter(|_| select.is_none());
+
     device_task(
         move |client| {
+            if let Some((address, value)) = &pending {
+                client.set_block_param(*address, value)?;
+            }
             if let Some((setlist, preset)) = select {
                 client.select_preset(setlist, preset)?;
             }

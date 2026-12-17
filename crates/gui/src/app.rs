@@ -44,8 +44,12 @@ pub struct BlocksState {
     pub browse_category: Option<BlockCategory>,
     /// The preset the chain belongs to; saving stores it here.
     pub active: Option<ActivePreset>,
-    /// A slider value not sent to the device yet, waiting for its release.
+    /// A slider value not sent to the device yet, waiting for its release
+    /// or for the value to settle.
     pub pending: Option<(ParamAddress, ParamValue)>,
+    /// Counts slider changes, so a settle timer only sends the value it was
+    /// started for.
+    pub pending_id: u64,
     /// `true` once the chain was changed since it was read or saved.
     pub edited: bool,
     /// `true` while the active preset is being saved.
