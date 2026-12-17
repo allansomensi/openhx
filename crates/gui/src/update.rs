@@ -167,7 +167,11 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::BlocksRequested => load_blocks(app, None),
-        Message::ActivePresetLoaded { active, chain } => {
+        Message::ActivePresetLoaded {
+            active,
+            chain,
+            switched,
+        } => {
             info!(
                 "Active preset: setlist {}, slot {:03}, {} block(s), split {:?}",
                 active.setlist,
@@ -177,10 +181,18 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             );
             let scroll = show_active_preset(app, &active);
             let blocks = &mut app.blocks;
+            // Re-reading the same preset (Refresh, or after a failed edit)
+            // keeps the device's unsaved edits; switching presets drops them.
+            let same_preset = blocks
+                .active
+                .as_ref()
+                .is_some_and(|a| (a.setlist, a.preset) == (active.setlist, active.preset));
+            if switched || !same_preset {
+                blocks.edited = false;
+            }
             blocks.chain = chain;
             blocks.active = Some(active);
             blocks.pending = None;
-            blocks.edited = false;
             blocks.loading = false;
             blocks.error = None;
             blocks.menu = None;
@@ -482,8 +494,12 @@ fn load_blocks(app: &mut App, select: Option<(u8, u8)>) -> Task<Message> {
             let chain = client.read_active_preset_blocks()?;
             Ok((active, chain))
         },
-        |result| match result {
-            Ok((active, chain)) => Message::ActivePresetLoaded { active, chain },
+        move |result| match result {
+            Ok((active, chain)) => Message::ActivePresetLoaded {
+                active,
+                chain,
+                switched: select.is_some(),
+            },
             Err(e) => Message::BlocksLoadFailed(e.to_string()),
         },
     )

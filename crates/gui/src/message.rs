@@ -39,6 +39,9 @@ pub enum Message {
     ActivePresetLoaded {
         active: ActivePreset,
         chain: PresetChain,
+        /// `true` when a preset was selected before reading, which discards
+        /// the device's unsaved edits.
+        switched: bool,
     },
     /// Reading the active preset's blocks failed.
     BlocksLoadFailed(String),
