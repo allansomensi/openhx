@@ -6,6 +6,9 @@ pub enum Message {
         name: String,
         setlists: Vec<Setlist>,
         presets: Vec<Preset>,
+        /// Whether the device's blocks can be read (its edit channel is
+        /// supported).
+        blocks_supported: bool,
     },
     DeviceDisconnected,
     ConnectionError(String),

@@ -18,6 +18,9 @@ pub struct App {
     pub rename_pending: bool,
     /// Why the last rename failed, shown under the name field.
     pub rename_error: Option<String>,
+    /// Whether the connected device's blocks can be read. When `false`, the
+    /// block view is hidden and selecting a preset only switches to it.
+    pub blocks_supported: bool,
     /// The active preset's blocks and the block view's state.
     pub blocks: BlocksState,
 }
@@ -65,6 +68,7 @@ impl Default for App {
             rename_input: String::new(),
             rename_pending: false,
             rename_error: None,
+            blocks_supported: false,
             blocks: BlocksState::default(),
         }
     }

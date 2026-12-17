@@ -21,6 +21,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             name,
             setlists,
             presets,
+            blocks_supported,
         } => {
             info!(
                 "Device connected successfully: {name} ({} setlist(s))",
@@ -33,7 +34,12 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             app.state = AppState::Connected;
             app.error_log = None;
             app.clear_selection();
-            load_blocks(app, None)
+            app.blocks_supported = blocks_supported;
+            if blocks_supported {
+                load_blocks(app, None)
+            } else {
+                Task::none()
+            }
         }
         Message::DeviceDisconnected => {
             info!("Device disconnected");
@@ -44,6 +50,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             app.setlist = 0;
             app.presets.clear();
             app.clear_selection();
+            app.blocks_supported = false;
             app.blocks = BlocksState::default();
             Task::none()
         }
@@ -82,6 +89,11 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             let setlist = app.setlist;
             info!("Preset selected: setlist {setlist}, slot {index:03}");
             app.select_preset(index);
+
+            if !app.blocks_supported {
+                select_preset(setlist, index);
+                return Task::none();
+            }
 
             // The selected preset becomes the active one, so its blocks are
             // read right after switching.
@@ -250,6 +262,20 @@ fn show_active_preset(app: &mut App, active: ActivePreset) -> Task<Message> {
     };
 
     snap_to(PRESET_LIST_ID, relative(position, app.presets.len()))
+}
+
+/// Switches the device to a preset without reading its blocks, for devices
+/// whose blocks can't be read. A failure is only logged.
+fn select_preset(setlist: u8, preset: u8) {
+    tokio::task::spawn_blocking(move || {
+        match with_device(|client| client.select_preset(setlist, preset)) {
+            Ok(()) => {}
+            Err(HxError::DeviceNotFound) => {
+                error!("Cannot select preset {preset:03}: device not connected");
+            }
+            Err(e) => error!("Failed to select preset {preset:03}: {e}"),
+        }
+    });
 }
 
 /// Reads which preset is active and its blocks, first switching to `select`

@@ -146,10 +146,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
             }
             let sidebar = sidebar.push(list_container);
 
-            let main = column![edit_panel(app), blocks_view::panel(app)]
+            let mut main = column![edit_panel(app)]
                 .spacing(20)
                 .width(Length::Fill)
                 .height(Length::Fill);
+            if app.blocks_supported {
+                main = main.push(blocks_view::panel(app));
+            }
 
             let body = row![sidebar, main].spacing(20).height(Length::Fill);
 
