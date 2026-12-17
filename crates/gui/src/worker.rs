@@ -21,20 +21,22 @@ pub fn usb_poll() -> impl futures::Stream<Item = Message> {
             let result = tokio::task::spawn_blocking(|| {
                 with_device(|client| {
                     let name = client.profile().name.to_string();
+                    let blocks_supported = client.profile().edit_channel;
                     let setlists = client.list_setlists()?;
                     let presets = client.read_presets()?;
-                    Ok((name, setlists, presets))
+                    Ok((name, setlists, presets, blocks_supported))
                 })
             })
             .await;
 
             match result {
-                Ok(Ok((name, setlists, presets))) => {
+                Ok(Ok((name, setlists, presets, blocks_supported))) => {
                     let _ = output
                         .send(Message::DeviceDetected {
                             name,
                             setlists,
                             presets,
+                            blocks_supported,
                         })
                         .await;
                     break;
