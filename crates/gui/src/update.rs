@@ -148,6 +148,17 @@ pub fn handle_message(app: &mut App, message: Message) -> Task<Message> {
             info!("Renamed setlist {setlist}, slot {preset:03} to {name:?}");
             app.rename_pending = false;
 
+            // Saving stores the active preset under `active.name`; keep it in
+            // step so a save doesn't bring the old name back.
+            if let Some(active) = app
+                .blocks
+                .active
+                .as_mut()
+                .filter(|a| (a.setlist, a.preset) == (setlist, preset))
+            {
+                active.name.clone_from(&name);
+            }
+
             // The user may have switched setlists while the rename ran.
             if setlist != app.setlist {
                 return Task::none();
