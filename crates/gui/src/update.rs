@@ -574,3 +574,129 @@ fn device_task<T: Send + 'static>(
         to_message,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openhx_core::{ParamAddress, ParamValue, PresetChain};
+
+    const ADDRESS: ParamAddress = ParamAddress {
+        path: 0,
+        position: 0,
+        cab: false,
+        index: 0,
+    };
+
+    /// Delivers a read of preset `preset` of setlist 0, as `load_blocks` does.
+    fn load(app: &mut App, preset: u8, switched: bool) {
+        let _ = handle_message(
+            app,
+            Message::ActivePresetLoaded {
+                active: ActivePreset {
+                    setlist: 0,
+                    preset,
+                    name: "Clean".into(),
+                },
+                chain: PresetChain::default(),
+                switched,
+            },
+        );
+    }
+
+    #[test]
+    fn rereading_the_same_preset_keeps_unsaved_edits() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+        app.blocks.edited = true;
+
+        load(&mut app, 3, false);
+
+        assert!(app.blocks.edited);
+    }
+
+    #[test]
+    fn switching_presets_clears_unsaved_edits() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+        app.blocks.edited = true;
+
+        load(&mut app, 3, true);
+
+        assert!(!app.blocks.edited);
+    }
+
+    #[test]
+    fn another_active_preset_clears_unsaved_edits() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+        app.blocks.edited = true;
+
+        // Changed on the device itself, then refreshed.
+        load(&mut app, 4, false);
+
+        assert!(!app.blocks.edited);
+    }
+
+    #[test]
+    fn renaming_the_active_preset_renames_what_save_stores() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+
+        let _ = handle_message(
+            &mut app,
+            Message::PresetRenamed {
+                setlist: 0,
+                preset: 3,
+                name: "Lead".into(),
+            },
+        );
+
+        assert_eq!(app.blocks.active.as_ref().unwrap().name, "Lead");
+    }
+
+    #[test]
+    fn renaming_another_preset_keeps_the_active_name() {
+        let mut app = App::default();
+        load(&mut app, 3, true);
+
+        let _ = handle_message(
+            &mut app,
+            Message::PresetRenamed {
+                setlist: 0,
+                preset: 7,
+                name: "Lead".into(),
+            },
+        );
+
+        assert_eq!(app.blocks.active.as_ref().unwrap().name, "Clean");
+    }
+
+    #[test]
+    fn a_settled_slider_value_is_sent_once_it_stops_changing() {
+        let mut app = App::default();
+        app.blocks.pending = Some((ADDRESS, ParamValue::Float(0.5)));
+        app.blocks.pending_id = 2;
+
+        // A timer started for an earlier change leaves the value waiting.
+        let _ = handle_message(&mut app, Message::ParamSettled(1));
+        assert!(app.blocks.pending.is_some());
+
+        let _ = handle_message(&mut app, Message::ParamSettled(2));
+        assert!(app.blocks.pending.is_none());
+        assert!(app.blocks.edited);
+    }
+
+    #[test]
+    fn switching_presets_drops_a_waiting_slider_value() {
+        let mut app = App::default();
+        app.blocks.pending = Some((ADDRESS, ParamValue::Float(0.5)));
+        app.blocks.pending_id = 1;
+
+        let _ = load_blocks(&mut app, Some((0, 4)));
+
+        // Its timer must not write into the newly selected preset.
+        assert!(app.blocks.pending.is_none());
+        let _ = handle_message(&mut app, Message::ParamSettled(1));
+        assert!(app.blocks.pending.is_none());
+    }
+}
